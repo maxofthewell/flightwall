@@ -58,7 +58,7 @@ DEFAULTS = {
     "dad_name": "DADA",
     "friend_flights": True,      # calendar events titled "Friend: ..." to/from a home airport
     "friend_name": "VISITOR",    # what the screen calls them
-    "friend_real_names": False,  # True: use the name Flighty puts first ("Lyle: ✈ ...") instead
+    "friend_real_names": True,   # use the name Flighty puts first ("Lyle: ✈ ...") on screen
     "friend_ignore": [],         # friends' names whose flights are hidden entirely
     "landed_minutes": 90,
     "home_banner_hours": 6,
@@ -558,8 +558,21 @@ def fetch_flights():
     events = ha_get(f"/api/calendars/{CFG['flight_calendar']}", {
         "start": (now - timedelta(days=2)).strftime(fmt),
         "end": (now + timedelta(days=CFG["lookahead_days"])).strftime(fmt)})
-    flights = [f for f in (parse_flight(e) for e in events) if f and keep_flight(f)]
+    parsed = [f for f in (parse_flight(e) for e in events) if f]
+    flights = [f for f in drop_duplicates(parsed) if keep_flight(f)]
     return sorted(flights, key=lambda f: f["start"])
+
+
+def drop_duplicates(flights):
+    """Drop route-less events (e.g. Google's own "Flight to Las Vegas (UA 2316)") that repeat
+    a Flighty flight: same flight number, or departing within 3 hours of one."""
+    routed = [f for f in flights if f["origin"]]
+    num = lambda f: re.sub(r"\s+", "", f.get("number") or "").upper()
+    def dup(f):
+        return not f["origin"] and any(
+            (num(f) and num(f) == num(r)) or abs(r["start"] - f["start"]) < timedelta(hours=3)
+            for r in routed)
+    return [f for f in flights if not dup(f)]
 
 
 # ---- connectivity ------------------------------------------------------------
@@ -1740,9 +1753,9 @@ SETTINGS = [
         ("dad_name", "Name on screen", "text", None, ""),
         ("friend_flights", "Show friends' flights", "bool", None,
          'calendar events starting "Friend:" that leave or land at a home airport; yours always come first'),
-        ("friend_name", "Friends are called", "text", None, "e.g. VISITOR"),
+        ("friend_name", "Friends are called", "text", None, 'used when the name below is off, or the title just says "Friend:"'),
         ("friend_real_names", "Use the friend's name from Flighty", "bool", None,
-         'Flighty titles friends\' flights "Lyle: ✈ ..."; on = show LYLE instead of the name above'),
+         'Flighty titles friends\' flights "Lyle: ✈ ..."; on = LYLE FLIES SOON, off = the name above'),
         ("friend_ignore", "Hide flights for these names", "list", None, "comma separated, e.g. Lyle, Sam"),
         ("leaving_soon_hours", '"Flies soon" starts (hours before takeoff)', "float", (0, 168), "any flight, from anywhere"),
         ("landed_minutes", '"Landed" stays up (minutes after landing)', "int", (0, 1440), ""),

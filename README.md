@@ -124,7 +124,7 @@ To apply changes after editing, run `sudo systemctl restart flightwall`. To see 
 | `dad_name` | `DADA` | Name shown on screen |
 | `friend_flights` | `true` | Show friends' flights: Flighty titles them with the friend's name first (`Lyle: ✈ SFO→DEN • UA 1230`, or `Friend: …`); those that leave or land at a home airport are shown. Same timing as Dada's (flies soon, flying, landed into Denver); Dada's own flights always come first. |
 | `friend_name` | `VISITOR` | What the screen calls a friend ("VISITOR IS FLYING", "VISITOR LANDED!") |
-| `friend_real_names` | `false` | Use the name from the Flighty title instead ("LYLE IS FLYING") |
+| `friend_real_names` | `true` | Use the name from the Flighty title ("LYLE FLIES SOON"); off = `friend_name` |
 | `friend_ignore` | `[]` | Names whose flights are hidden completely (no screens, no FlightAware lookups), e.g. `["LYLE", "SAM"]` |
 | `leaving_soon_hours` | `4` | Hours before any booked flight that the "flies soon" screen starts (decimals OK, e.g. `2.5`; up to 168) |
 | `landed_minutes` | `90` | Minutes after landing in Denver that the "landed" screen stays up |
