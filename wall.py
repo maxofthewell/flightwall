@@ -59,7 +59,9 @@ DEFAULTS = {
     "friend_flights": True,      # calendar events titled "Friend: ..." to/from a home airport
     "friend_name": "VISITOR",    # what the screen calls them
     "friend_real_names": True,   # use the name Flighty puts first ("Lyle: ✈ ...") on screen
-    "friend_ignore": [],         # friends' names whose flights are hidden entirely
+    "friend_levels": {},         # per friend: {"LYLE": "light"}; full / light / ignore
+    "friend_default_level": "full",  # everyone not listed in friend_levels
+    "friend_ignore": [],         # older setting: names here count as "ignore"
     "landed_minutes": 90,
     "home_banner_hours": 6,
     "lookahead_days": 90,
@@ -542,12 +544,28 @@ def parse_flight(ev):
     return f
 
 
+LEVELS = ("full", "light", "ignore")
+
+
+def friend_level(f):
+    """How much of a friend's flight to show: "full" (flies soon, flying, landed), "light" (a
+    simple flying screen only) or "ignore". Per name in friend_levels, else friend_default_level."""
+    if f.get("level") in LEVELS:  # demo scenarios set it directly
+        return f["level"]
+    tag = f.get("friend_tag") or ""
+    if tag in {ascii_only(n).strip().upper() for n in CFG["friend_ignore"]}:
+        return "ignore"
+    levels = {ascii_only(k).strip().upper(): str(v).lower() for k, v in CFG["friend_levels"].items()}
+    level = levels.get(tag) if tag != "FRIEND" else None
+    level = level or str(CFG["friend_default_level"]).lower()
+    return level if level in LEVELS else "full"
+
+
 def keep_flight(f):
-    """Dada's flights always; friends' only if switched on and they leave or land at home."""
+    """Dada's flights always; friends' only if switched on, not ignored, and they leave or land at home."""
     if not f.get("friend"):
         return True
-    hidden = {ascii_only(n).strip().upper() for n in CFG["friend_ignore"]}
-    if f.get("friend_tag") in hidden:
+    if friend_level(f) == "ignore":
         return False
     return bool(CFG["friend_flights"] and (f["home"] or f["origin"] in CFG["home"]["airports"]))
 
@@ -1111,10 +1129,14 @@ def data_loop():
 # Deciding what to show
 # ----------------------------------------------------------------------------
 def flight_mode(flights, now):
-    """flying / landed / leaving for one group of booked flights, or None."""
+    """flying / landed / leaving for one group of booked flights, or None. Friends set to
+    "light" only ever get the simple flying screen; "ignore" gets nothing."""
+    level = lambda f: friend_level(f) if f.get("friend") else "full"
+    flights = [f for f in flights if level(f) != "ignore"]
     for f in flights:
         if in_air(f, now):
-            return "flying", f
+            return ("flying_light" if level(f) == "light" else "flying"), f
+    flights = [f for f in flights if level(f) == "full"]
     recent = [f for f in flights if f["home"] and just_landed(f, now)]
     if recent:
         return "landed", recent[-1]
@@ -1446,6 +1468,30 @@ def screen_flying(img, d, snap, now, t, f):
         ctext(d, 63, label, fit_font(label, W - 2, ("4x6", "tom-thumb")), color)
 
 
+def screen_flying_light(img, d, snap, now, t, f):
+    """A friend set to "light": who, the airports, the progress bar, and Denver's time and weather."""
+    who = f.get("name") or CFG["friend_name"]
+    ctext(d, 6, who, fit_font(who, W - 2, ("4x6", "tom-thumb")), CYAN)
+    draw_route(img, d, f, CYAN)
+    total = (f["end"] - f["start"]).total_seconds()
+    p = max(0.0, min(1.0, (now - f["start"]).total_seconds() / total))
+    y, x0, x1 = 29, 4, W - 5
+    for x in range(x0, x1 + 1, 2):
+        d.point((x, y), fill=DIM)
+    xp = x0 + round((x1 - x0) * p)
+    d.line((x0, y, xp, y), fill=CYAN)
+    d.ellipse((x0 - 1, y - 1, x0 + 1, y + 1), fill=WHITE)
+    d.ellipse((x1 - 1, y - 1, x1 + 1, y + 1), fill=GREEN if f["home"] else WHITE)
+    sprite(img, min(xp, x1 - 6) - 3, y - 2, PLANE_SMALL, {"X": YELLOW})
+    d.line((6, 34, W - 7, 34), fill=DIM)
+    # Denver, not wherever Dada is: the home weather the offline screen uses
+    wx = snap.get("home_wx") or (snap["wx"] if snap["loc"] and snap["loc"]["at_home"] else None)
+    hilo = wx and wx.get("hi") is not None and wx.get("lo") is not None
+    draw_clock_weather(img, d, 47 if hilo else 50, now.astimezone(HOME_TZ), wx)
+    if hilo:
+        draw_hilo(img, d, 56, wx)
+
+
 def screen_leaving(img, d, snap, now, t, f):
     """A booked flight takes off within `leaving_soon_hours`."""
     who = f.get("name") or CFG["dad_name"]
@@ -1531,6 +1577,8 @@ def render(snap, now, t):
     mode, f = pick_mode(snap, now)
     if mode == "flying":
         screen_flying(img, d, snap, now, t, f)
+    elif mode == "flying_light":
+        screen_flying_light(img, d, snap, now, t, f)
     elif mode == "landed":
         screen_landed(img, d, snap, now, t, f)
     elif mode == "leaving":
@@ -1669,6 +1717,10 @@ def demo_scenarios():
                               "flights": [dict(fl("BOS", "DEN", -2.0, 4.5, "UA 351"), friend=True, name="VISITOR")]}, now),
         ("friend_landed", {"loc": loc("Denver", "us-co", True), "wx": None,
                            "flights": [dict(fl("BOS", "DEN", -5.0, 4.5, "UA 351"), friend=True, name="VISITOR")]}, now),
+        ("friend_light_flying", {"loc": loc("Las Vegas", "us-nv"), "wx": wx(81, 0, True, "America/Los_Angeles"),
+                                 "home_wx": wx(48, 3, True, "America/Denver", 55, 31),
+                                 "flights": [dict(fl("MDW", "DEN", -1.2, 2.9, "WN 3718"), friend=True,
+                                                  friend_tag="LYLE", name="LYLE", level="light")]}, now),
         ("dada_beats_friend", {"loc": loc("Chicago", "us-il"), "wx": None,  # both in the air: Dada's wins
                                "flights": [dict(fl("BOS", "DEN", -2.0, 4.5, "UA 351"), friend=True, name="VISITOR"),
                                            fl("ORD", "DEN", -1.6, 2.6, "UA 2211")]}, now),
@@ -1756,7 +1808,11 @@ SETTINGS = [
         ("friend_name", "Friends are called", "text", None, 'used when the name below is off, or the title just says "Friend:"'),
         ("friend_real_names", "Use the friend's name from Flighty", "bool", None,
          'Flighty titles friends\' flights "Lyle: ✈ ..."; on = LYLE FLIES SOON, off = the name above'),
-        ("friend_ignore", "Hide flights for these names", "list", None, "comma separated, e.g. Lyle, Sam"),
+        ("friend_levels", "How much to show, per person", "levels", None,
+         "one per line: Name=full, light or ignore, e.g. Lyle=light. Full = flies soon, flying and "
+         "landed; light = only while in the air, a simple screen with Denver's weather; ignore = nothing"),
+        ("friend_default_level", "Everyone else", "choice",
+         [("full", "Full"), ("light", "Light"), ("ignore", "Ignore")], "friends not listed above"),
         ("leaving_soon_hours", '"Flies soon" starts (hours before takeoff)', "float", (0, 168), "any flight, from anywhere"),
         ("landed_minutes", '"Landed" stays up (minutes after landing)', "int", (0, 1440), ""),
         ("home_banner_hours", '"Is home!" stays up (hours after landing)', "float", (0, 48),
@@ -1868,6 +1924,15 @@ def parse_settings(form):
                             if not sep or not k.strip() or not v.strip():
                                 raise ValueError(f"bad line {line!r}, use CODE=City")
                             table[k.strip().upper()] = v.strip()
+                    out[key] = table
+                elif kind == "levels":
+                    table = {}
+                    for line in raw.splitlines():
+                        if line.strip():
+                            k, sep, v = line.partition("=")
+                            if not sep or not k.strip() or v.strip().lower() not in LEVELS:
+                                raise ValueError(f"bad line {line!r}, use Name=full, light or ignore")
+                            table[ascii_only(k).strip().upper()] = v.strip().lower()
                     out[key] = table
                 elif kind == "tz":
                     ZoneInfo(raw)
@@ -1983,7 +2048,7 @@ def _status_rows():
     for f in upcoming:
         rows.append(("Flight", f"{f['start'].astimezone(HOME_TZ):%a %b %d %I:%M %p}  "
                                f"{f['origin'] or '?'} → {f['dest'] or '?'}  {f['number']}"
-                               f"{'  (home)' if f['home'] else ''}{('  (friend ' + f.get('friend_tag', '') + ')') if f.get('friend') else ''}"
+                               f"{'  (home)' if f['home'] else ''}{('  (friend ' + f.get('friend_tag', '') + ', ' + friend_level(f) + ')') if f.get('friend') else ''}"
                                f"{_live_text(f)}"))
     if not upcoming:
         rows.append(("Flights", "none booked"))
@@ -2053,7 +2118,7 @@ def settings_page(msg="", errors=(), form=None):
                     opts = "".join(f"<option value='{e(str(o))}'{' selected' if str(o) == pick else ''}>{e(t)}</option>"
                                    for o, t in extra)
                     out.append(f"<select id='{name}' name='{name}'>{opts}</select>")
-                elif kind == "dict":
+                elif kind in ("dict", "levels"):
                     txt = raw if raw is not None else "\n".join(f"{k}={c}" for k, c in (v or {}).items())
                     out.append(f"<textarea id='{name}' name='{name}'>{e(txt)}</textarea>")
                 else:
