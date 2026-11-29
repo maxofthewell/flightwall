@@ -58,6 +58,8 @@ DEFAULTS = {
     "dad_name": "DADA",
     "friend_flights": True,      # calendar events titled "Friend: ..." to/from a home airport
     "friend_name": "VISITOR",    # what the screen calls them
+    "friend_real_names": False,  # True: use the name Flighty puts first ("Lyle: ✈ ...") instead
+    "friend_ignore": [],         # friends' names whose flights are hidden entirely
     "landed_minutes": 90,
     "home_banner_hours": 6,
     "lookahead_days": 90,
@@ -515,9 +517,12 @@ def parse_flight(ev):
     if not start or not end or end <= start:
         return None
     summary = _clean(ev.get("summary"))
-    friend = bool(re.match(r"[^a-z0-9]*friend\s*:", summary, re.I))  # Flighty: "Friend: ✈ SFO→DEN • UA 1230"
-    if friend:
-        summary = re.sub(r"^[^a-z0-9]*friend\s*:\s*", "", summary, flags=re.I)
+    # Flighty titles friends' flights with their name first: "Lyle: ✈ SFO→DEN • UA 1230"
+    # (or "Friend: ..."); Dada's own start with the plane: "✈ MDW→DEN • WN 383".
+    friend = None
+    pm = re.match(r"\W*([^\W\d_](?:[^\W\d_]|[ .'&-]){0,29}?)\s*:\s*(.*)$", summary)
+    if pm and ("✈" in pm.group(2) or ROUTE.search(pm.group(2))):
+        friend, summary = ascii_only(pm.group(1)).strip().upper(), pm.group(2)
     blob = " ".join(_clean(ev.get(k)) for k in ("summary", "location", "description"))
     m = ROUTE.search(summary) or ROUTE.search(blob)
     if not m and not CFG["all_events_are_flights"] and not re.search(r"\bflight\b", blob, re.I):
@@ -531,7 +536,9 @@ def parse_flight(ev):
          "number": f"{n.group(1)} {n.group(2)}" if n else "",
          "home": home, "summary": summary}
     if friend:
-        f.update(friend=True, name=ascii_only(CFG["friend_name"] or "VISITOR").upper())
+        real = CFG["friend_real_names"] and friend != "FRIEND"
+        f.update(friend=True, friend_tag=friend,
+                 name=friend if real else ascii_only(CFG["friend_name"] or "VISITOR").upper())
     return f
 
 
@@ -539,6 +546,9 @@ def keep_flight(f):
     """Dada's flights always; friends' only if switched on and they leave or land at home."""
     if not f.get("friend"):
         return True
+    hidden = {ascii_only(n).strip().upper() for n in CFG["friend_ignore"]}
+    if f.get("friend_tag") in hidden:
+        return False
     return bool(CFG["friend_flights"] and (f["home"] or f["origin"] in CFG["home"]["airports"]))
 
 
@@ -1386,7 +1396,7 @@ def screen_flying(img, d, snap, now, t, f):
     p = max(0.0, min(1.0, (now - f["start"]).total_seconds() / total))
     small, tiny = font("5x7"), font("4x6")
     who = f.get("name") or CFG["dad_name"]
-    draw_title(d, 6, (who + " IS FLYING", who + " FLYING"), t)
+    draw_title(d, 6, (who + " IS FLYING", who + " FLYING", who), t)
 
     draw_route(img, d, f, CYAN)
 
@@ -1426,7 +1436,7 @@ def screen_flying(img, d, snap, now, t, f):
 def screen_leaving(img, d, snap, now, t, f):
     """A booked flight takes off within `leaving_soon_hours`."""
     who = f.get("name") or CFG["dad_name"]
-    draw_title(d, 6, (who + " FLIES SOON", who + " FLIES"), t)
+    draw_title(d, 6, (who + " FLIES SOON", who + " FLIES", who), t)
     draw_route(img, d, f, GREY)
     if f["home"]:
         msg = "ON THE WAY!" if f.get("friend") else "COMING HOME!"
@@ -1731,6 +1741,9 @@ SETTINGS = [
         ("friend_flights", "Show friends' flights", "bool", None,
          'calendar events starting "Friend:" that leave or land at a home airport; yours always come first'),
         ("friend_name", "Friends are called", "text", None, "e.g. VISITOR"),
+        ("friend_real_names", "Use the friend's name from Flighty", "bool", None,
+         'Flighty titles friends\' flights "Lyle: ✈ ..."; on = show LYLE instead of the name above'),
+        ("friend_ignore", "Hide flights for these names", "list", None, "comma separated, e.g. Lyle, Sam"),
         ("leaving_soon_hours", '"Flies soon" starts (hours before takeoff)', "float", (0, 168), "any flight, from anywhere"),
         ("landed_minutes", '"Landed" stays up (minutes after landing)', "int", (0, 1440), ""),
         ("home_banner_hours", '"Is home!" stays up (hours after landing)', "float", (0, 48),
@@ -1957,7 +1970,7 @@ def _status_rows():
     for f in upcoming:
         rows.append(("Flight", f"{f['start'].astimezone(HOME_TZ):%a %b %d %I:%M %p}  "
                                f"{f['origin'] or '?'} → {f['dest'] or '?'}  {f['number']}"
-                               f"{'  (home)' if f['home'] else ''}{'  (friend)' if f.get('friend') else ''}"
+                               f"{'  (home)' if f['home'] else ''}{('  (friend ' + f.get('friend_tag', '') + ')') if f.get('friend') else ''}"
                                f"{_live_text(f)}"))
     if not upcoming:
         rows.append(("Flights", "none booked"))
@@ -2247,7 +2260,7 @@ def diagnose():
             print(f"      {f['start'].astimezone(HOME_TZ):%a %b %d %I:%M%p} -> "
                   f"{f['end'].astimezone(HOME_TZ):%I:%M%p}  {f['origin']}->{f['dest']} "
                   f"({airport_city(f['dest']) or '?'}) "
-                  f"{f['number']:8} home={f['home']}{' FRIEND' if f.get('friend') else ''}  [{f['summary']}]")
+                  f"{f['number']:8} home={f['home']}{(' FRIEND ' + f.get('friend_tag', '')) if f.get('friend') else ''}  [{f['summary']}]")
     except Exception as e:
         bad(f"couldn't read flights: {str(e)[:100]}")
 
