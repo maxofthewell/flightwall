@@ -39,6 +39,7 @@ wall.py               the whole app (single file, ~1100 lines)
 config.example.json   template; real config.json holds the HA token and is git-ignored
 flightwall.service    systemd unit: runs /home/mk/flightwall/wall.py as root, Restart=always
 docs/screens.png      preview of all screens
+enclosure/            3D-printable wall enclosure (OpenSCAD source, STLs, README)
 README.md             user-facing docs (install, config, troubleshooting)
 .cache/               runtime cache (fonts, flags, geocode, airports) - git-ignored
 ```
@@ -126,4 +127,4 @@ sudo ~/rpi-rgb-led-matrix/examples-api-use/demo -D0 --led-rows=64 --led-cols=64 
 - Verify the parser against real Flighty events once HA is reachable, and adjust `ROUTE` if needed.
 - Tune `gpio_slowdown` down (2–3) if the panel is clean.
 - A "landed in <city>" screen for non-Denver arrivals.
-- An enclosure or frame for wall mounting.
+- Enclosure: designed Dec 2 in `enclosure/` (parametric OpenSCAD + STLs, not test-printed). Frame prints face-down; panel held 1.2 mm behind the front by 3 mm corner stops (a full lip would hide edge pixels) and pushed forward by 4 posts on the back brace; Pi 4 on the brace; 2 keyholes. `panel_d` (15) is a guess until measured.
