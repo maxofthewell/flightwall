@@ -12,6 +12,8 @@
   "friend_real_names": true,
   "friend_levels": {},
   "friend_default_level": "full",
+  "friend_scopes": {},
+  "friend_default_scope": "home",
   "leaving_soon_hours": 4,
   "landed_minutes": 90,
   "home_banner_hours": 6,

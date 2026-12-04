@@ -122,11 +122,13 @@ To apply changes after editing, run `sudo systemctl restart flightwall`. To see 
 | `flight_calendar` | `calendar.flighty` | Calendar with the flights |
 | `home` | Denver | `lat`, `lon`, `radius_km` (counts as home), `airports` (flights to these are "home"), `tz` |
 | `dad_name` | `DADA` | Name shown on screen |
-| `friend_flights` | `true` | Show friends' flights: Flighty titles them with the friend's name first (`Lyle: ✈ SFO→DEN • UA 1230`, or `Friend: …`); those that leave or land at a home airport are shown. Same timing as Dada's (flies soon, flying, landed into Denver); Dada's own flights always come first. |
+| `friend_flights` | `true` | Show friends' flights: Flighty titles them with the friend's name first (`Lyle: ✈ SFO→DEN • UA 1230`, or `Friend: …`); by default only those that leave or land at a home airport are shown (see `friend_scopes`). Same timing as Dada's (flies soon, flying, landed into Denver); Dada's own flights always come first. |
 | `friend_name` | `VISITOR` | What the screen calls a friend ("VISITOR IS FLYING", "VISITOR LANDED!") |
 | `friend_real_names` | `true` | Use the name from the Flighty title ("LYLE FLIES SOON"); off = `friend_name` |
-| `friend_levels` | `{}` | How much to show per person, e.g. `{"LYLE": "light"}` (settings page: one `Name=level` per line). **full** = flies soon, flying and landed; **light** = only while in the air, a simple screen with the route, progress bar and Denver's time and weather; **ignore** = nothing, and no FlightAware lookups. |
-| `friend_default_level` | `full` | Level for everyone not listed in `friend_levels` |
+| `friend_levels` | `{}` | How much to show per person, e.g. `{"LYLE": "light"}` (settings page: the **Friends** table's Show column). **full** = flies soon, flying and landed; **light** = only while in the air, a simple screen with the route, progress bar and Denver's time and weather; **ignore** = nothing, and no FlightAware lookups. |
+| `friend_default_level` | `full` | Level for everyone not listed in `friend_levels` (the table's "Everyone else" row) |
+| `friend_scopes` | `{}` | Which of a person's flights to show, e.g. `{"LYLE": "all"}` (the table's Flights column). **home** = only flights that leave from or land at a home airport; **all** = every flight, including "LYLE LANDED!" in Chicago. |
+| `friend_default_scope` | `home` | Scope for everyone not listed in `friend_scopes` |
 | `friend_ignore` | `[]` | Older setting, still honoured: names here count as `ignore` |
 | `leaving_soon_hours` | `4` | Hours before any booked flight that the "flies soon" screen starts (decimals OK, e.g. `2.5`; up to 168) |
 | `landed_minutes` | `90` | Minutes after landing in Denver that the "landed" screen stays up |

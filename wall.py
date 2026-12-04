@@ -61,6 +61,8 @@ DEFAULTS = {
     "friend_real_names": True,   # use the name Flighty puts first ("Lyle: ✈ ...") on screen
     "friend_levels": {},         # per friend: {"LYLE": "light"}; full / light / ignore
     "friend_default_level": "full",  # everyone not listed in friend_levels
+    "friend_scopes": {},         # per friend: {"LYLE": "all"}; home = only flights to/from a home airport
+    "friend_default_scope": "home",  # everyone not listed in friend_scopes
     "friend_ignore": [],         # older setting: names here count as "ignore"
     "landed_minutes": 90,
     "home_banner_hours": 6,
@@ -555,19 +557,41 @@ def friend_level(f):
     tag = f.get("friend_tag") or ""
     if tag in {ascii_only(n).strip().upper() for n in CFG["friend_ignore"]}:
         return "ignore"
-    levels = {ascii_only(k).strip().upper(): str(v).lower() for k, v in CFG["friend_levels"].items()}
-    level = levels.get(tag) if tag != "FRIEND" else None
-    level = level or str(CFG["friend_default_level"]).lower()
+    level = _per_person(CFG["friend_levels"], f, CFG["friend_default_level"])
     return level if level in LEVELS else "full"
 
 
+SCOPES = ("home", "all")
+SEEN_FRIENDS = set()  # friend names seen in the calendar, for the settings page's Friends table
+
+
+def _per_person(table, f, default):
+    tag = f.get("friend_tag") or ""
+    names = {ascii_only(k).strip().upper(): str(v).lower() for k, v in (table or {}).items()}
+    return (names.get(tag) if tag != "FRIEND" else None) or str(default).lower()
+
+
+def friend_scope(f):
+    """Which of a friend's flights to show: "home" (only ones leaving or landing at a home
+    airport) or "all" (wherever they fly). Per name in friend_scopes, else friend_default_scope."""
+    if f.get("scope") in SCOPES:  # demo scenarios set it directly
+        return f["scope"]
+    scope = _per_person(CFG["friend_scopes"], f, CFG["friend_default_scope"])
+    return scope if scope in SCOPES else "home"
+
+
+def touches_home(f):
+    return bool(f["home"] or f["origin"] in CFG["home"]["airports"])
+
+
 def keep_flight(f):
-    """Dada's flights always; friends' only if switched on, not ignored, and they leave or land at home."""
+    """Dada's flights always; friends' only if switched on, not ignored, and (unless set to all
+    flights) they leave or land at home."""
     if not f.get("friend"):
         return True
-    if friend_level(f) == "ignore":
+    if friend_level(f) == "ignore" or not CFG["friend_flights"]:
         return False
-    return bool(CFG["friend_flights"] and (f["home"] or f["origin"] in CFG["home"]["airports"]))
+    return friend_scope(f) == "all" or touches_home(f)
 
 
 def fetch_flights():
@@ -577,6 +601,7 @@ def fetch_flights():
         "start": (now - timedelta(days=2)).strftime(fmt),
         "end": (now + timedelta(days=CFG["lookahead_days"])).strftime(fmt)})
     parsed = [f for f in (parse_flight(e) for e in events) if f]
+    SEEN_FRIENDS.update(f["friend_tag"] for f in parsed if f.get("friend") and f["friend_tag"] != "FRIEND")
     flights = [f for f in drop_duplicates(parsed) if keep_flight(f)]
     return sorted(flights, key=lambda f: f["start"])
 
@@ -1137,7 +1162,9 @@ def flight_mode(flights, now):
         if in_air(f, now):
             return ("flying_light" if level(f) == "light" else "flying"), f
     flights = [f for f in flights if level(f) == "full"]
-    recent = [f for f in flights if f["home"] and just_landed(f, now)]
+    # landed: flights into a home airport, plus friends set to all flights wherever they land
+    recent = [f for f in flights if (f["home"] or (f.get("friend") and friend_scope(f) == "all"))
+              and just_landed(f, now)]
     if recent:
         return "landed", recent[-1]
     soon = timedelta(hours=CFG["leaving_soon_hours"])
@@ -1804,15 +1831,15 @@ SETTINGS = [
     ("Screens", [
         ("dad_name", "Name on screen", "text", None, ""),
         ("friend_flights", "Show friends' flights", "bool", None,
-         'calendar events starting "Friend:" that leave or land at a home airport; yours always come first'),
+         'calendar events starting with a name, like "Lyle: ✈ ..."; yours always come first'),
         ("friend_name", "Friends are called", "text", None, 'used when the name below is off, or the title just says "Friend:"'),
         ("friend_real_names", "Use the friend's name from Flighty", "bool", None,
          'Flighty titles friends\' flights "Lyle: ✈ ..."; on = LYLE FLIES SOON, off = the name above'),
-        ("friend_levels", "How much to show, per person", "levels", None,
-         "one per line: Name=full, light or ignore, e.g. Lyle=light. Full = flies soon, flying and "
-         "landed; light = only while in the air, a simple screen with Denver's weather; ignore = nothing"),
-        ("friend_default_level", "Everyone else", "choice",
-         [("full", "Full"), ("light", "Light"), ("ignore", "Ignore")], "friends not listed above"),
+        ("friends", "Friends", "friends", None,
+         "Show: Full = flies soon, flying and landed; Light = only while in the air, a simple screen "
+         "with Denver's weather; Ignore = nothing. Flights: DEN only = just flights that leave or land "
+         "there; All flights = wherever they fly. Default = whatever Everyone else is set to. Names from "
+         "your calendar appear by themselves; type a name in a blank row to set someone up ahead of time."),
         ("leaving_soon_hours", '"Flies soon" starts (hours before takeoff)', "float", (0, 168), "any flight, from anywhere"),
         ("landed_minutes", '"Landed" stays up (minutes after landing)', "int", (0, 1440), ""),
         ("home_banner_hours", '"Is home!" stays up (hours after landing)', "float", (0, 48),
@@ -1925,15 +1952,8 @@ def parse_settings(form):
                                 raise ValueError(f"bad line {line!r}, use CODE=City")
                             table[k.strip().upper()] = v.strip()
                     out[key] = table
-                elif kind == "levels":
-                    table = {}
-                    for line in raw.splitlines():
-                        if line.strip():
-                            k, sep, v = line.partition("=")
-                            if not sep or not k.strip() or v.strip().lower() not in LEVELS:
-                                raise ValueError(f"bad line {line!r}, use Name=full, light or ignore")
-                            table[ascii_only(k).strip().upper()] = v.strip().lower()
-                    out[key] = table
+                elif kind == "friends":
+                    out.update(parse_friends(form))
                 elif kind == "tz":
                     ZoneInfo(raw)
                     out[key] = raw
@@ -1957,6 +1977,75 @@ def parse_settings(form):
         if missing:
             errors.append("Visitor: fill in " + ", ".join(missing))
     return out, errors
+
+
+def friend_rows(form=None):
+    """[(name, level, scope)] for the Friends table: everyone configured or seen in the calendar
+    ("" = same as everyone else), from the submitted form when re-rendering a rejected save."""
+    if form is not None:
+        rows, i = [], 0
+        while f"fr_name_{i}" in form:
+            rows.append(tuple(form.get(f"fr_{k}_{i}", [""])[0].strip() for k in ("name", "level", "scope")))
+            i += 1
+        return rows
+    up = lambda d: {ascii_only(k).strip().upper(): str(v).lower() for k, v in (d or {}).items()}
+    levels, scopes = up(CFG["friend_levels"]), up(CFG["friend_scopes"])
+    for n in CFG["friend_ignore"]:
+        levels.setdefault(ascii_only(n).strip().upper(), "ignore")
+    names = sorted((set(levels) | set(scopes) | SEEN_FRIENDS) - {"", "FRIEND"})
+    return [(n, levels.get(n, ""), scopes.get(n, "")) for n in names]
+
+
+def parse_friends(form):
+    levels, scopes = {}, {}
+    i = 0
+    while f"fr_name_{i}" in form:
+        name = ascii_only(form.get(f"fr_name_{i}", [""])[0]).strip().upper()
+        level = form.get(f"fr_level_{i}", [""])[0].strip().lower()
+        scope = form.get(f"fr_scope_{i}", [""])[0].strip().lower()
+        i += 1
+        if not name:
+            continue
+        if name == "FRIEND":
+            raise ValueError('"Friend" always uses Everyone else')
+        if level and level not in LEVELS or scope and scope not in SCOPES:
+            raise ValueError(f"bad choice for {name}")
+        if level:
+            levels[name] = level
+        if scope:
+            scopes[name] = scope
+    dl = form.get("fr_level_default", ["full"])[0].strip().lower()
+    ds = form.get("fr_scope_default", ["home"])[0].strip().lower()
+    if dl not in LEVELS or ds not in SCOPES:
+        raise ValueError("bad choice for Everyone else")
+    return {"friend_levels": levels, "friend_scopes": scopes, "friend_ignore": [],
+            "friend_default_level": dl, "friend_default_scope": ds}
+
+
+def friends_table(form=None):
+    """The settings page's Friends table: Name / Show / Flights per person, plus Everyone else."""
+    e = html.escape
+    home = "/".join(CFG["home"]["airports"]) or "home"
+    lvl = [("full", "Full"), ("light", "Light"), ("ignore", "Ignore")]
+    scp = [("home", f"{home} only"), ("all", "All flights")]
+    def sel(name, opts, pick, same=True):
+        o = ([("", "Default")] if same else []) + opts
+        return (f"<select name='{name}' aria-label='{name}'>" + "".join(
+            f"<option value='{v}'{' selected' if v == pick else ''}>{e(t)}</option>" for v, t in o)
+            + "</select>")
+    rows = friend_rows(form)
+    if form is None:
+        rows += [("", "", "")] * 2
+    out = ["<table class=fr><tr><th>Name</th><th>Show</th><th>Flights</th></tr>"]
+    for i, (n, l, sc) in enumerate(rows):
+        out.append(f"<tr><td><input type=text name='fr_name_{i}' value='{e(n)}' placeholder='add a name'>"
+                   f"</td><td>{sel(f'fr_level_{i}', lvl, l)}</td><td>{sel(f'fr_scope_{i}', scp, sc)}</td></tr>")
+    g = (lambda k, d: form.get(k, [d])[0]) if form is not None else None
+    dl = g("fr_level_default", "full") if g else str(CFG["friend_default_level"]).lower()
+    ds = g("fr_scope_default", "home") if g else str(CFG["friend_default_scope"]).lower()
+    out.append(f"<tr class=def><td>Everyone else</td><td>{sel('fr_level_default', lvl, dl, False)}</td>"
+               f"<td>{sel('fr_scope_default', scp, ds, False)}</td></tr></table>")
+    return "".join(out)
 
 
 def save_settings(changes):
@@ -2067,7 +2156,10 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;vertical-align:top}td
 label{display:block;margin:10px 0 2px;font-weight:600}.help{color:var(--mut);font-size:13px}
 input[type=text],input[type=password],input[type=number],input[type=datetime-local],select,textarea{width:100%;padding:8px;font:inherit;
  border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
-textarea{min-height:70px}.check{display:flex;gap:8px;align-items:center;font-weight:600;margin:12px 0 2px}
+textarea{min-height:70px}
+.fr th{text-align:left;font-size:13px;color:var(--mut);font-weight:600;padding:2px 4px}
+.fr td,.fr td:first-child{width:auto;padding:3px 4px;color:var(--fg)}.fr td:first-child{width:36%}
+.fr select,.fr input[type=text]{padding:6px}.fr tr.def td{font-weight:600;padding-top:8px}.check{display:flex;gap:8px;align-items:center;font-weight:600;margin:12px 0 2px}
 button{font:inherit;font-weight:600;padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color:#fff}
 button.alt{background:var(--line);color:var(--fg)}.msg{padding:10px 12px;border-radius:8px;margin:0 0 14px}
 .ok{background:#1f8f4a22;border:1px solid #1f8f4a}.err{background:#d0302f22;border:1px solid #d0302f}
@@ -2108,6 +2200,7 @@ def explain_events(events, now):
     each calendar event, and why it's shown or skipped."""
     parsed = [(ev, parse_flight(ev)) for ev in events]
     flights = [f for _, f in parsed if f]
+    SEEN_FRIENDS.update(f["friend_tag"] for f in flights if f.get("friend") and f["friend_tag"] != "FRIEND")
     kept_after_dups = drop_duplicates(flights)
     home = ", ".join(CFG["home"]["airports"])
     hm = lambda t: t.astimezone(HOME_TZ).strftime("%a %b %d %I:%M %p").replace(" 0", " ")
@@ -2133,8 +2226,9 @@ def explain_events(events, now):
             shown, reason = False, f"{f['friend_tag']} is set to ignore"
         elif f.get("friend") and not CFG["friend_flights"]:
             shown, reason = False, "friends' flights are switched off"
-        elif f.get("friend") and not (f["home"] or f["origin"] in CFG["home"]["airports"]):
-            shown, reason = False, f"friend's flight doesn't leave from or land at {home}"
+        elif f.get("friend") and friend_scope(f) == "home" and not touches_home(f):
+            shown, reason = False, (f"doesn't leave from or land at {home}, and "
+                                    f"{f['friend_tag']} is set to {home} only")
         elif g["end"] + timedelta(minutes=CFG["landed_minutes"]) < now:
             shown, reason = False, "finished"
         else:
@@ -2145,9 +2239,12 @@ def explain_events(events, now):
                 reason = f"light: \"{name}\" flying screen only, {hm(g['start'])} → {hm(g['end'])}"
             else:
                 reason = (f"{name} FLIES SOON from {hm(soon)}, FLYING {hm(g['start'])} → {hm(g['end'])}"
-                          + (f", LANDED for {CFG['landed_minutes']} min" if f["home"] else ""))
+                          + (f", LANDED for {CFG['landed_minutes']} min"
+                             if f["home"] or (f.get("friend") and friend_scope(f) == "all") else ""))
         details = (f"{who} · {f['origin'] or '?'}→{f['dest'] or '?'} {f['number'] or ''} · "
-                   f"{hm(f['start'])} → {hm(f['end'])} · level {level}.{lv}")
+                   f"{hm(f['start'])} → {hm(f['end'])} · level {level}"
+                   + (f", {'all flights' if friend_scope(f) == 'all' else home + ' only'}" if f.get("friend") else "")
+                   + f".{lv}")
         rows.append((ev, f, shown, reason, details))
     return rows
 
@@ -2208,6 +2305,11 @@ def settings_page(msg="", errors=(), form=None):
     for group, fields in SETTINGS:
         out.append(f"<section><h2>{e(group)}</h2>")
         for key, label, kind, extra, hlp in fields:
+            if kind == "friends":
+                out.append(f"<label>{e(label)}</label>" + friends_table(form))
+                if hlp:
+                    out.append(f"<div class=help>{e(hlp)}</div>")
+                continue
             v = _cfg_get(CFG, key)
             raw = form.get(key, [""])[0] if form is not None else None
             if raw is not None and kind == "bool":
@@ -2227,7 +2329,7 @@ def settings_page(msg="", errors=(), form=None):
                     opts = "".join(f"<option value='{e(str(o))}'{' selected' if str(o) == pick else ''}>{e(t)}</option>"
                                    for o, t in extra)
                     out.append(f"<select id='{name}' name='{name}'>{opts}</select>")
-                elif kind in ("dict", "levels"):
+                elif kind == "dict":
                     txt = raw if raw is not None else "\n".join(f"{k}={c}" for k, c in (v or {}).items())
                     out.append(f"<textarea id='{name}' name='{name}'>{e(txt)}</textarea>")
                 else:
