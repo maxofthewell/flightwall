@@ -2072,16 +2072,125 @@ button{font:inherit;font-weight:600;padding:10px 16px;border:0;border-radius:8px
 button.alt{background:var(--line);color:var(--fg)}.msg{padding:10px 12px;border-radius:8px;margin:0 0 14px}
 .ok{background:#1f8f4a22;border:1px solid #1f8f4a}.err{background:#d0302f22;border:1px solid #d0302f}
 .bar{display:flex;gap:10px;flex-wrap:wrap;position:sticky;bottom:0;padding:10px 0;background:var(--bg)}
+.tabs{display:flex;gap:6px;margin:0 0 14px}.tabs a{padding:7px 14px;border-radius:8px;text-decoration:none;
+ color:var(--fg);border:1px solid var(--line);font-weight:600}.tabs a.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.ev{border-top:1px solid var(--line);padding:10px 0}.ev:first-child{border-top:0}
+.ev .t{font:14px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}.ev .d{color:var(--mut);font-size:14px}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:1px 8px;border-radius:999px;margin-right:6px}
+.tag.y{background:#1f8f4a33;color:#1f8f4a}.tag.n{background:#9a9aa533;color:var(--mut)}.tag.w{background:#d0302f22;color:#d0302f}
+.hid{background:#d0302f22;color:#d0302f;border-radius:3px;padding:0 2px;font-size:11px}
 """
+
+
+def page_head(tab):
+    return ("<!doctype html><html><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>FlightWall</title><style>{PAGE_CSS}</style></head><body><main>"
+            "<h1>FlightWall</h1><nav class=tabs>"
+            + "".join(f"<a href='{h}'{' class=on' if t == tab else ''}>{n}</a>"
+                      for t, h, n in (("settings", "/", "Settings"), ("calendar", "calendar", "Calendar")))
+            + "</nav>")
+
+
+def show_hidden(s):
+    """Escape a title for the page, making invisible / odd characters visible."""
+    out = []
+    for c in s or "":
+        if unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp") or (unicodedata.category(c) == "Zs" and c != " "):
+            out.append(f"<span class=hid>U+{ord(c):04X}</span>")
+        else:
+            out.append(html.escape(c))
+    return "".join(out)
+
+
+def explain_events(events, now):
+    """[(event, flight or None, shown?, reason, details)] for the Calendar tab: what FlightWall makes of
+    each calendar event, and why it's shown or skipped."""
+    parsed = [(ev, parse_flight(ev)) for ev in events]
+    flights = [f for _, f in parsed if f]
+    kept_after_dups = drop_duplicates(flights)
+    home = ", ".join(CFG["home"]["airports"])
+    hm = lambda t: t.astimezone(HOME_TZ).strftime("%a %b %d %I:%M %p").replace(" 0", " ")
+    rows = []
+    for ev, f in parsed:
+        if not f:
+            rows.append((ev, None, False, "not a flight (no route like DEN→LAS in the title)", ""))
+            continue
+        who = (f"friend {f['friend_tag']}" if f.get("friend") else "Dada")
+        level = friend_level(f) if f.get("friend") else "full"
+        g = live(f)
+        lv = ""
+        if g.get("live"):
+            lv = f" FlightAware: {g.get('status') or 'tracked'}"
+            if g.get("cancelled"):
+                lv += ", CANCELLED"
+            elif late_min(g, "arr") or late_min(g, "dep"):
+                lv += f", {late_min(g, 'arr') or late_min(g, 'dep')} min late"
+            lv += f" (now {hm(g['start'])} → {hm(g['end'])})."
+        if not any(f is k for k in kept_after_dups):
+            shown, reason = False, "duplicate of a Flighty flight (same number or within 3 h)"
+        elif f.get("friend") and level == "ignore":
+            shown, reason = False, f"{f['friend_tag']} is set to ignore"
+        elif f.get("friend") and not CFG["friend_flights"]:
+            shown, reason = False, "friends' flights are switched off"
+        elif f.get("friend") and not (f["home"] or f["origin"] in CFG["home"]["airports"]):
+            shown, reason = False, f"friend's flight doesn't leave from or land at {home}"
+        elif g["end"] + timedelta(minutes=CFG["landed_minutes"]) < now:
+            shown, reason = False, "finished"
+        else:
+            shown = True
+            name = f.get("name") or CFG["dad_name"]
+            soon = g["start"] - timedelta(hours=CFG["leaving_soon_hours"])
+            if level == "light":
+                reason = f"light: \"{name}\" flying screen only, {hm(g['start'])} → {hm(g['end'])}"
+            else:
+                reason = (f"{name} FLIES SOON from {hm(soon)}, FLYING {hm(g['start'])} → {hm(g['end'])}"
+                          + (f", LANDED for {CFG['landed_minutes']} min" if f["home"] else ""))
+        details = (f"{who} · {f['origin'] or '?'}→{f['dest'] or '?'} {f['number'] or ''} · "
+                   f"{hm(f['start'])} → {hm(f['end'])} · level {level}.{lv}")
+        rows.append((ev, f, shown, reason, details))
+    return rows
+
+
+def calendar_page():
+    """The Calendar tab: everything Home Assistant's calendar gives FlightWall, and what it does with it."""
+    e = html.escape
+    now = datetime.now(timezone.utc)
+    out = [page_head("calendar")]
+    out.append(f"<section><h2>Screen now</h2><p>{e(_status_rows()[0][1]) if LAST['snap'] else 'starting up'}"
+               f" · {e(CFG['flight_calendar'])}, 2 days back to {CFG['lookahead_days']} ahead</p></section>")
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    try:
+        events = ha_get(f"/api/calendars/{CFG['flight_calendar']}", {
+            "start": (now - timedelta(days=2)).strftime(fmt),
+            "end": (now + timedelta(days=CFG["lookahead_days"])).strftime(fmt)})
+    except Exception as ex:
+        out.append(f"<div class='msg err'>Couldn't read the calendar from Home Assistant: {e(str(ex)[:200])}</div>")
+        return "".join(out) + "</main></body></html>"
+    key = lambda ev: ((ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date") or "")
+    rows = explain_events(sorted(events, key=key), now)
+    n_shown = sum(1 for r in rows if r[2])
+    out.append(f"<section><h2>Calendar events ({len(rows)}, {n_shown} shown)</h2>")
+    if not rows:
+        out.append("<p class=help>No events in this window.</p>")
+    for ev, f, shown, reason, details in rows:
+        st = ev.get("start") or {}
+        start = (_iso(st.get("dateTime")).astimezone(HOME_TZ).strftime("%a %b %d %I:%M %p").replace(" 0", " ")
+                 if _iso(st.get("dateTime")) else st.get("date") or "?")
+        badge = "<span class='tag y'>SHOWN</span>" if shown else "<span class='tag n'>SKIPPED</span>"
+        out.append(f"<div class=ev><div class=t>{show_hidden(ev.get('summary'))}</div>"
+                   f"<div>{badge}{e(reason)}</div>"
+                   f"<div class=d>{e(details) if details else 'starts ' + e(start)}</div></div>")
+    out.append("</section><p class=help>Read live from Home Assistant each time this page loads "
+               "(no FlightAware calls). Times are home time. Highlighted codes like U+200B are hidden characters "
+               "in the title.</p></main></body></html>")
+    return "".join(out)
 
 
 def settings_page(msg="", errors=(), form=None):
     """The page; after a rejected save, `form` (what was submitted) refills the fields."""
     e = html.escape
-    out = ["<!doctype html><html><head><meta charset=utf-8>",
-           "<meta name=viewport content='width=device-width,initial-scale=1'>",
-           f"<title>FlightWall</title><style>{PAGE_CSS}</style></head><body><main>",
-           "<h1>FlightWall</h1>"]
+    out = [page_head("settings")]
     if msg:
         out.append(f"<div class='msg ok'>{e(msg)}</div>")
     if errors:
@@ -2178,6 +2287,8 @@ class SettingsHandler(BaseHTTPRequestHandler):
             return self._send(buf.getvalue(), "image/png")
         if path == "/":
             return self._send(settings_page())
+        if path == "/calendar":
+            return self._send(calendar_page())
         self._send("not found", "text/plain", 404)
 
     def do_POST(self):

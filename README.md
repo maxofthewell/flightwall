@@ -159,6 +159,8 @@ Most changes apply as soon as you press **Save**. Changing `gpio_slowdown`, the 
 
 It's plain HTTP with Basic auth, so keep it on your LAN (no port forward). Use your VPN to reach it from outside.
 
+**Calendar tab:** lists every event Home Assistant returns for the flight calendar (2 days back to `lookahead_days` ahead), with the exact title (hidden characters shown as `U+200B` etc.), what FlightWall read from it (whose flight, route, number, times, level, FlightAware status) and whether it is **shown** (with the screens and times) or **skipped** and why: not a flight, duplicate, friend flight not touching a home airport, person set to ignore, friends switched off, or finished. It reads Home Assistant live each time it loads and makes no FlightAware calls.
+
 ## Visitor (temporary override)
 
 For Grandma's trip, say. In the settings page's **Visitor** section, tick **Show a visitor** and fill in their name, where they are (or leave it blank to use the departure airport's city), the flight number, the from/to airports, and departure and landing times in **local airport time**, as printed on the ticket (departure in the departure airport's time zone, landing in the arrival airport's). The time zones are looked up from the airports when you save; a landing before takeoff or a flight over 22 hours is rejected as a likely date mistake. Then:
