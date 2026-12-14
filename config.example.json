@@ -15,6 +15,7 @@
   "friend_scopes": {},
   "friend_default_scope": "home",
   "leaving_soon_hours": 4,
+  "multi_flights": true,
   "landed_minutes": 90,
   "home_banner_hours": 6,
   "lookahead_days": 90,

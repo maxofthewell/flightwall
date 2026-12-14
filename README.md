@@ -131,6 +131,7 @@ To apply changes after editing, run `sudo systemctl restart flightwall`. To see 
 | `friend_default_scope` | `home` | Scope for everyone not listed in `friend_scopes` |
 | `friend_ignore` | `[]` | Older setting, still honoured: names here count as `ignore` |
 | `leaving_soon_hours` | `4` | Hours before any booked flight that the "flies soon" screen starts (decimals OK, e.g. `2.5`; up to 168) |
+| `multi_flights` | `true` | When 2–4 people (Dada, the visitor, friends) have a flight going on at once under the usual rules (flies soon, flying, landed), the panel splits into one band per person: name, time left / "IN 2H30" / LANDED, and origin, progress bar and destination (with 2 people, also the landing or takeoff time). Dada is always on top; more than 4 shows the first 4. Off = Dada's flight first, then one friend's. |
 | `landed_minutes` | `90` | Minutes after landing in Denver that the "landed" screen stays up |
 | `home_banner_hours` | `6` | Hours after landing in Denver that "DADA IS HOME!" stays up (after the landed screen). After that, or if he got home without a flight, the home screen shows the clock, weather, high/low and a 3-day forecast. `0` = never show the banner. |
 | `lookahead_days` | `90` | How far ahead to read the calendar; a flight home further out than this shows the date instead of a countdown |

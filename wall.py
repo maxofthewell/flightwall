@@ -64,6 +64,7 @@ DEFAULTS = {
     "friend_scopes": {},         # per friend: {"LYLE": "all"}; home = only flights to/from a home airport
     "friend_default_scope": "home",  # everyone not listed in friend_scopes
     "friend_ignore": [],         # older setting: names here count as "ignore"
+    "multi_flights": True,       # 2-4 people with flights going on at once: one split screen
     "landed_minutes": 90,
     "home_banner_hours": 6,
     "lookahead_days": 90,
@@ -1174,10 +1175,44 @@ def flight_mode(flights, now):
     return None
 
 
+MULTI_MAX = 4
+
+
+def travelers(snap, now):
+    """[(mode, flight)] for everyone with a flight going on right now under the usual rules
+    (flies soon / flying / landed), one entry per person: Dada first, then the visitor, then
+    friends, flying before landed before flies soon."""
+    mine = [f for f in snap["flights"] if not f.get("friend")]
+    out = []
+    hit = flight_mode(mine, now)
+    if hit:
+        out.append(hit)
+    v = snap.get("visitor")
+    if v:
+        f = v["flight"]
+        if in_air(f, now):
+            out.append(("flying", f))
+        elif just_landed(f, now):
+            out.append(("landed", f))
+    if CFG["friend_flights"]:
+        people = {}
+        for f in snap["flights"]:
+            if f.get("friend"):
+                people.setdefault(f.get("friend_tag") or f.get("name") or "", []).append(f)
+        rank = {"flying": 0, "flying_light": 0, "landed": 1, "leaving": 2}
+        hits = [h for h in (flight_mode(g, now) for g in people.values()) if h]
+        out += sorted(hits, key=lambda h: (rank[h[0]], h[1]["start"]))
+    return out
+
+
 def pick_mode(snap, now):
     flights = [f for f in snap["flights"] if not f.get("friend")]  # Dada's own
     friends = [f for f in snap["flights"] if f.get("friend")] if CFG["friend_flights"] else []
     flown = [f for f in flights if not f.get("cancelled")]
+    if CFG["multi_flights"]:
+        who = travelers(snap, now)
+        if len(who) >= 2:
+            return "multi", who[:MULTI_MAX]
     for group in (flights, friends):  # Dada's flights always beat friends'
         hit = flight_mode(group, now)
         if hit:
@@ -1560,6 +1595,105 @@ def screen_landed(img, d, snap, now, t, f):
     ctext(d, 59, "JUST NOW!" if mins < 1 else f"{mins} MIN AGO", font("5x7"), YELLOW)
 
 
+MULTI_COLORS = (CYAN, PINK, GREEN, ORANGE)
+
+
+def hm_left(mins):
+    return f"{mins // 60}H{mins % 60:02d}" if mins >= 60 else f"{mins}M"
+
+
+def screen_multi(img, d, snap, now, t, who):
+    """2-4 people flying at once: the panel splits into one band each (32, 21 or 16 rows).
+    Each band: name and status, then origin, progress bar and destination; with only two
+    there's room for a third line (landing / takeoff time, or how long ago they landed)."""
+    n = len(who)
+    h = H // n
+    big = n == 2
+    nf = font("5x7") if n <= 3 else font("4x6")    # name / status line
+    cf = font("5x7") if big else font("4x6")       # airport codes
+    others = iter(MULTI_COLORS)
+    for i, (mode, f) in enumerate(who):
+        y0 = i * h + (H - h * n) // 2
+        dada = not (f.get("friend") or f.get("visitor"))
+        color = YELLOW if dada else next(others)
+        name = f.get("name") or (CFG["dad_name"] if dada else CFG["friend_name"])
+
+        # status, right-aligned on the first line
+        late = 0
+        if f.get("cancelled"):
+            status, scol = "CANCELLED", RED
+        elif mode in ("flying", "flying_light"):
+            mins = max(0, int((f["end"] - now).total_seconds() // 60))
+            status, scol = ("LANDING", YELLOW) if mins < 1 else (hm_left(mins), WHITE)
+            late = late_min(f, "arr")
+        elif mode == "landed":
+            status, scol = "LANDED", GREEN
+        else:  # leaving
+            mins = max(0, math.ceil((f["start"] - now).total_seconds() / 60))
+            status, scol = "IN " + hm_left(mins), YELLOW
+            late = late_min(f, "dep")
+        if late and not big and int(t / 2) % 2:  # small bands: alternate with the delay
+            status, scol = "+" + hm_left(late), ORANGE
+        sf = nf if nf.width(status) <= 30 else font("4x6")
+        base = y0 + (7 if n <= 3 else 6)
+        sx = W - 1 - sf.width(status)
+        if mode == "landed":
+            rainbow(d, sx, base, status, sf, t)
+        else:
+            text(d, sx, base, status, sf, scol)
+        room = sx - 5  # name ends at 1 + width; keep a 3-4 px gap before the status
+        nfont = nf
+        while nfont.width(name) > room and nfont is not font("tom-thumb"):
+            nfont = font("4x6") if nfont is font("5x7") else font("tom-thumb")
+        while name and nfont.width(name) > room:
+            name = name[:-1]
+        text(d, 1, base, name, nfont, color)
+
+        # route: ORIGIN ---plane--- DEST
+        rb = y0 + (17 if big else (15 if n == 3 else 13))
+        o, de = (f["origin"] or "???")[:3], (f["dest"] or "???")[:3]
+        text(d, 1, rb, o, cf, GREY if mode == "leaving" else WHITE)
+        text(d, W - 1 - cf.width(de), rb, de, cf, GREEN if f["home"] else WHITE)
+        x0, x1 = 1 + cf.width(o) + 3, W - 2 - cf.width(de) - 3
+        by = rb - (3 if big else 2)
+        if mode == "landed":
+            p = 1.0
+        elif mode == "leaving":
+            p = 0.0
+        else:
+            total = max(1.0, (f["end"] - f["start"]).total_seconds())
+            p = max(0.0, min(1.0, (now - f["start"]).total_seconds() / total))
+        for x in range(x0, x1 + 1, 2):
+            d.point((x, by), fill=DIM)
+        xp = x0 + round((x1 - x0) * p)
+        if p > 0:
+            d.line((x0, by, xp, by), fill=GREEN if mode == "landed" else color)
+        if big:
+            sprite(img, max(x0, min(xp - 3, x1 - 6)), by - 2, PLANE_SMALL,
+                   {"X": GREY if mode == "leaving" else YELLOW})
+        else:
+            d.rectangle((xp - 1, by - 1, xp, by), fill=GREY if mode == "leaving" else YELLOW)
+
+        if big:  # third line: when
+            if mode == "landed":
+                mins = int((now - landed_at(f)).total_seconds() // 60)
+                label, lcol = ("JUST LANDED" if mins < 1 else f"{mins} MIN AGO"), GREY
+            elif mode == "leaving":
+                hm, ap = clock(f["start"].astimezone(HOME_TZ))
+                label, lcol = f"TAKEOFF {hm} {ap}".strip(), GREY
+            else:
+                hm, ap = clock(f["end"].astimezone(HOME_TZ))
+                label, lcol = f"LANDS {hm} {ap}".strip(), GREY
+            if f.get("cancelled"):
+                label, lcol = f["number"] or "", GREY
+            elif late and int(t / 2) % 2:
+                label, lcol = ("DELAYED " if mode == "leaving" else "LATE ") + late_text(late), ORANGE
+            if label:
+                ctext(d, y0 + 27, label, fit_font(label, W - 2, ("4x6", "tom-thumb")), lcol)
+        if i < n - 1:  # divider between bands
+            d.line((4, y0 + h - 1, W - 5, y0 + h - 1), fill=DIM)
+
+
 def screen_offline(img, d, snap, now, t, reason):
     l1, l2, hint = reason
     pulse = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(t * 2.5))
@@ -1610,6 +1744,8 @@ def render(snap, now, t):
         screen_landed(img, d, snap, now, t, f)
     elif mode == "leaving":
         screen_leaving(img, d, snap, now, t, f)
+    elif mode == "multi":
+        screen_multi(img, d, snap, now, t, f)
     elif mode == "offline":
         screen_offline(img, d, snap, now, t, f)
     elif mode == "visitor":
@@ -1748,9 +1884,38 @@ def demo_scenarios():
                                  "home_wx": wx(48, 3, True, "America/Denver", 55, 31),
                                  "flights": [dict(fl("MDW", "DEN", -1.2, 2.9, "WN 3718"), friend=True,
                                                   friend_tag="LYLE", name="LYLE", level="light")]}, now),
-        ("dada_beats_friend", {"loc": loc("Chicago", "us-il"), "wx": None,  # both in the air: Dada's wins
-                               "flights": [dict(fl("BOS", "DEN", -2.0, 4.5, "UA 351"), friend=True, name="VISITOR"),
-                                           fl("ORD", "DEN", -1.6, 2.6, "UA 2211")]}, now),
+        ("multi_2", {"loc": loc("Chicago", "us-il"), "wx": None,  # Dada and a friend in the air
+                     "flights": [dict(fl("BOS", "DEN", -2.0, 4.5, "UA 351"), friend=True, friend_tag="LYLE",
+                                      name="LYLE"),
+                                 fl("ORD", "DEN", -1.6, 2.6, "UA 2211")]}, now),
+        ("multi_2_leaving_landed", {"loc": loc("Denver", "us-co", True), "wx": None,
+                                    "flights": [dict(fl("DEN", "LAS", 1.6, 2.0, "UA 2316"), live=True,
+                                                     dep_delay=25 * 60),
+                                                dict(fl("SFO", "DEN", -2.8, 2.4, "UA 1230"), friend=True,
+                                                     friend_tag="SAM", name="SAM")]}, now),
+        ("multi_3", {"loc": loc("Chicago", "us-il"), "wx": None,
+                     "flights": [fl("ORD", "DEN", -1.6, 2.6, "UA 2211"),
+                                 dict(fl("BOS", "DEN", -2.0, 4.5, "UA 351"), friend=True, friend_tag="LYLE",
+                                      name="LYLE"),
+                                 dict(fl("DEN", "SEA", 2.5, 2.8, "AS 609"), friend=True, friend_tag="SAM",
+                                      name="SAM")]}, now),
+        ("multi_4", {"loc": loc("Chicago", "us-il"), "wx": None,
+                     "flights": [fl("ORD", "DEN", -1.6, 2.6, "UA 2211"),
+                                 dict(fl("BOS", "DEN", -2.0, 4.5, "UA 351"), friend=True, friend_tag="LYLE",
+                                      name="LYLE"),
+                                 dict(fl("DEN", "SEA", 2.5, 2.8, "AS 609"), friend=True, friend_tag="SAM",
+                                      name="SAM"),
+                                 dict(fl("JFK", "DEN", -4.9, 4.6, "B6 77"), friend=True,
+                                      friend_tag="ELIZABETH", name="ELIZABETH")]}, now),
+        ("multi_4_with_visitor", {"loc": loc("Denver", "us-co", True), "wx": None,
+                                  "flights": [dict(fl("DEN", "ORD", 3.1, 2.4, "UA 1001"), live=True, cancelled=True),
+                                              dict(fl("MDW", "DEN", -1.0, 2.9, "WN 3718"), friend=True,
+                                                   friend_tag="LYLE", name="LYLE", level="light"),
+                                              dict(fl("LAX", "DEN", -0.3, 2.2, "UA 418"), friend=True,
+                                                   friend_tag="SAM", name="SAM", live=True,
+                                                   arr_delay=40 * 60)],
+                                  "visitor": visitor("GRAMMY", "MDW", "DEN", -1.2, 2.7, "Chicago", "us-il",
+                                                     None)}, now),
         ("leaving_home_from_mdw", {"loc": loc("Denver", "us-co", True), "wx": None,
                                    "flights": [fl("MDW", "DEN", 1.5, 2.7, "WN 383")]}, now),
         ("leaving_soon_40min", {"loc": loc("Denver", "us-co", True), "wx": None,
@@ -1840,6 +2005,9 @@ SETTINGS = [
          "with Denver's weather; Ignore = nothing. Flights: DEN only = just flights that leave or land "
          "there; All flights = wherever they fly. Default = whatever Everyone else is set to. Names from "
          "your calendar appear by themselves; type a name in a blank row to set someone up ahead of time."),
+        ("multi_flights", "Split screen when several people are flying", "bool", None,
+         "2-4 people with flights going on at once (flies soon, flying or landed) share the panel; "
+         "off = Dada first, then one friend"),
         ("leaving_soon_hours", '"Flies soon" starts (hours before takeoff)', "float", (0, 168), "any flight, from anywhere"),
         ("landed_minutes", '"Landed" stays up (minutes after landing)', "int", (0, 1440), ""),
         ("home_banner_hours", '"Is home!" stays up (hours after landing)', "float", (0, 48),
