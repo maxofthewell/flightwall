@@ -1198,7 +1198,11 @@ def travelers(snap, now):
         people = {}
         for f in snap["flights"]:
             if f.get("friend"):
-                people.setdefault(f.get("friend_tag") or f.get("name") or "", []).append(f)
+                tag = f.get("friend_tag") or ""
+                # a real name groups that person's flights (connections); "Friend: ..." titles
+                # don't say who, so each of those flights counts as its own traveler
+                key = tag if tag and tag != "FRIEND" else ("flight", f.get("number"), f["start"])
+                people.setdefault(key, []).append(f)
         rank = {"flying": 0, "flying_light": 0, "landed": 1, "leaving": 2}
         hits = [h for h in (flight_mode(g, now) for g in people.values()) if h]
         out += sorted(hits, key=lambda h: (rank[h[0]], h[1]["start"]))
@@ -1893,6 +1897,11 @@ def demo_scenarios():
                                                      dep_delay=25 * 60),
                                                 dict(fl("SFO", "DEN", -2.8, 2.4, "UA 1230"), friend=True,
                                                      friend_tag="SAM", name="SAM")]}, now),
+        ("multi_2_unnamed_friends", {"loc": loc("Denver", "us-co", True), "wx": None,  # two "Friend: ..." titles
+                                     "flights": [dict(fl("DEN", "TPA", -3.2, 3.9, "UA 1961"), friend=True,
+                                                      friend_tag="FRIEND", name="VISITOR"),
+                                                 dict(fl("SFO", "DEN", -1.2, 2.5, "UA 1412"), friend=True,
+                                                      friend_tag="FRIEND", name="VISITOR")]}, now),
         ("multi_3", {"loc": loc("Chicago", "us-il"), "wx": None,
                      "flights": [fl("ORD", "DEN", -1.6, 2.6, "UA 2211"),
                                  dict(fl("BOS", "DEN", -2.0, 4.5, "UA 351"), friend=True, friend_tag="LYLE",
